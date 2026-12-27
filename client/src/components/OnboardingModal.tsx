@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import lucidObsLogo from '../assets/lucid-obs-logo.svg';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   Copy,
-  Disc3,
   Eye,
   Volume2,
   X,
@@ -122,7 +122,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         {/* Top bar */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
           <div className="flex items-center gap-2.5">
-            <Disc3 className="w-4 h-4 text-[#f2f2f3]" />
+            <img src={lucidObsLogo} alt="Lucid OBS" className="w-5 h-5 rounded-[5px] shrink-0" />
             <span className="text-sm font-medium text-[#f2f2f3]">Setup</span>
             <span className="text-xs text-[#6f727c] font-mono-tabular">
               {step} / 4

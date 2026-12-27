@@ -352,9 +352,65 @@
   animation: landingRise 420ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
+/* Login landing edge-attached ambient animations (compositor-only: transform) */
+@keyframes vinylOrbitCW {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes vinylOrbitCCW {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+.vinyl-spin-slow {
+  transform-box: view-box;
+  transform-origin: 0px 0px;
+  animation: vinylOrbitCW 48s linear infinite;
+}
+
+.vinyl-spin-mid {
+  transform-box: view-box;
+  transform-origin: 0px 0px;
+  animation: vinylOrbitCCW 34s linear infinite;
+}
+
+.vinyl-spin-fast {
+  transform-box: view-box;
+  transform-origin: 0px 0px;
+  animation: vinylOrbitCW 26s linear infinite;
+}
+
+@keyframes mediaWheelSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes mediaItemCounterSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(-360deg); }
+}
+
+.media-wheel-spin {
+  animation: mediaWheelSpin 42s linear infinite;
+  will-change: transform;
+}
+
+.media-item-upright {
+  animation: mediaItemCounterSpin 42s linear infinite;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .landing-rise {
     animation: enterBackdrop 220ms ease both;
+  }
+  .vinyl-spin-slow,
+  .vinyl-spin-mid,
+  .vinyl-spin-fast,
+  .media-wheel-spin,
+  .media-item-upright {
+    animation: none;
   }
 }
 

@@ -1,0 +1,10 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="1094" height="446" viewBox="0 0 1094 446" fill="none" xmlns="http://www.w3.org/2000/svg">
+<ellipse id="Soft floor light" cx="547" cy="223" rx="547" ry="223" fill="url(#paint0_radial_0_35)"/>
+<defs>
+<radialGradient id="paint0_radial_0_35" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(547 223) scale(547 223)">
+<stop stop-color="#303755" stop-opacity="0.29"/>
+<stop offset="0.47" stop-color="#303755" stop-opacity="0.1624"/>
+<stop offset="1" stop-color="#303755" stop-opacity="0"/>
+</radialGradient>
+</defs>
+</svg>

@@ -15,12 +15,13 @@ import { ThemeEditorModal } from '../components/ThemeEditorModal';
 import { OnboardingModal } from '../components/OnboardingModal';
 import { PlaylistModal } from '../components/PlaylistModal';
 import { SettingsModal } from '../components/SettingsModal';
+import lucidObsLogo from '../assets/lucid-obs-logo.svg';
 import {
-  Disc3,
   FolderPlus,
   Headphones,
   HeadphoneOff,
   HelpCircle,
+  Home,
   Library,
   ListMusic,
   Loader2,
@@ -113,9 +114,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
   const isLocalMutedRef = useRef<boolean>(true);
   isLocalMutedRef.current = isLocalMuted;
 
-  // Right panel tabs
+  // Right panel tabs & mobile bottom navigation
   const [rightTab, setRightTab] = useState<'queue' | 'history'>('queue');
   const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
+  const [mobileTab, setMobileTab] = useState<'home' | 'search' | 'library' | 'queue'>('home');
   const [recommendations, setRecommendations] = useState<Track[]>([]);
   const [spotifyPlaylists, setSpotifyPlaylists] = useState<Playlist[]>([]);
   const posAnchorRef = useRef<{ posMs: number; at: number }>({ posMs: 0, at: performance.now() });
@@ -653,7 +655,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
   ].slice(0, 8);
 
   return (
-    <div className="w-full h-screen bg-[#0e0e14] text-[#f3f3f6] flex flex-col overflow-hidden p-2 gap-2">
+    <div className="w-full h-[100dvh] bg-[#0e0e14] text-[#f3f3f6] flex flex-col overflow-hidden p-1.5 sm:p-2 gap-1.5 sm:gap-2">
       {/* Hidden Local Preview Audio (NO crossOrigin so preview always plays cleanly) */}
       <audio
         ref={localAudioRef}
@@ -682,17 +684,19 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
       />
 
       {/* TOP BAR */}
-      <header className="relative z-40 h-12 px-2 flex items-center justify-between gap-3 shrink-0">
+      <header className="relative z-40 h-12 px-1.5 sm:px-2 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         {/* Left brand */}
-        <div className="flex items-center gap-2 w-48 shrink-0">
-          <div className="w-8 h-8 rounded-full bg-[#1e1e29] flex items-center justify-center">
-            <Disc3 className="w-4 h-4 text-[#f3f3f6]" />
-          </div>
-          <span className="text-sm font-medium text-[#f3f3f6] hidden sm:inline">Lucid OBS</span>
+        <div className="flex items-center gap-2 shrink-0 md:w-44">
+          <img
+            src={lucidObsLogo}
+            alt="Lucid OBS"
+            className="w-8 h-8 rounded-lg shrink-0"
+          />
+          <span className="text-sm font-medium text-[#f3f3f6] whitespace-nowrap">Lucid OBS</span>
         </div>
 
-        {/* Center Pill Search (Home button removed) */}
-        <div className="flex-1 max-w-xl flex items-center gap-2">
+        {/* Center Pill Search (desktop/tablet; mobile uses dedicated Search tab) */}
+        <div className="hidden md:flex flex-1 max-w-xl items-center gap-2">
           <div ref={searchContainerRef} className="flex-1 relative">
             <div className="relative flex items-center">
               <Search className="w-4 h-4 text-[#8c8ea1] absolute left-4 pointer-events-none" />
@@ -939,8 +943,8 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
 
       {/* 3-COLUMN SPOTIFY-STYLE WORKSPACE */}
       <div className="flex-1 min-h-0 flex gap-2 overflow-hidden">
-        {/* LEFT SLIM LIBRARY RAIL */}
-        <nav className="w-[68px] shrink-0 rounded-xl bg-[#16161f] flex flex-col items-center py-3 gap-2 overflow-y-auto">
+        {/* LEFT SLIM LIBRARY RAIL (tablet & desktop) */}
+        <nav className="hidden md:flex w-[68px] shrink-0 rounded-xl bg-[#16161f] flex-col items-center py-3 gap-2 overflow-y-auto">
           <button
             onClick={() => setIsPlaylistModalOpen(true)}
             className="w-10 h-10 rounded-lg hover:bg-white/[0.08] flex items-center justify-center text-[#a2a3b3] hover:text-white cursor-pointer transition-colors"
@@ -986,7 +990,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
 
         {/* CENTER MAIN HOME VIEW */}
         <main
-          className="flex-1 min-w-0 rounded-xl overflow-y-auto p-5 sm:p-6 space-y-7"
+          className={`${mobileTab === 'home' ? 'block' : 'hidden'} ${mobileTab === 'queue' ? 'md:hidden lg:block' : 'md:block'} flex-1 min-w-0 rounded-xl overflow-y-auto p-4 sm:p-6 space-y-6 sm:space-y-7`}
           style={{
             background: 'linear-gradient(180deg, #1f1f2d 0%, #16161f 36%, #14141b 100%)',
           }}
@@ -1183,9 +1187,176 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
           )}
         </main>
 
-        {/* RIGHT QUEUE PANEL */}
-        {isRightPanelOpen && (
-          <aside className="hidden lg:flex w-[320px] shrink-0 rounded-xl bg-[#16161f] flex-col overflow-hidden">
+        {/* MOBILE SEARCH VIEW */}
+        {mobileTab === 'search' && (
+          <section className="md:hidden flex-1 min-w-0 rounded-xl bg-[#16161f] flex flex-col overflow-hidden p-3.5 gap-3">
+            <div className="relative flex items-center shrink-0">
+              <Search className="w-4 h-4 text-[#8c8ea1] absolute left-3.5 pointer-events-none" />
+              <input
+                type="text"
+                placeholder={
+                  spotifyStatus.connected
+                    ? 'What do you want to play?'
+                    : 'Search YouTube Music tracks...'
+                }
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  performSearch(e.target.value, searchFilter);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') performSearch(searchQuery, searchFilter);
+                }}
+                className="w-full h-10 pl-10 pr-9 rounded-full bg-[#232330] border border-white/[0.08] focus:border-white/25 text-sm text-[#f3f3f6] placeholder-[#8c8ea1] focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchResults([]);
+                  }}
+                  className="absolute right-3 text-[#8c8ea1] hover:text-white cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0 overflow-x-auto pb-1">
+              {(['all', 'track', 'album', 'playlist'] as SearchFilter[]).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => {
+                    setSearchFilter(f);
+                    if (searchQuery.trim()) performSearch(searchQuery, f);
+                  }}
+                  className={`h-7 px-3 rounded-full text-xs font-medium capitalize shrink-0 cursor-pointer transition-colors ${
+                    searchFilter === f
+                      ? 'bg-[#f3f3f6] text-[#0e0e14]'
+                      : 'bg-white/[0.07] text-[#a2a3b3]'
+                  }`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5">
+              {isSearching ? (
+                <div className="py-10 text-center text-xs text-[#8c8ea1]">Searching...</div>
+              ) : searchResults.length > 0 ? (
+                searchResults.map((track) => (
+                  <div
+                    key={track.id}
+                    className="p-2 rounded-xl bg-white/[0.04] flex items-center gap-2.5"
+                  >
+                    <div className="w-11 h-11 rounded-lg overflow-hidden bg-[#232330] shrink-0">
+                      {track.coverUrl ? (
+                        <img src={track.coverUrl} alt={track.title} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center">
+                          <Music2 className="w-4 h-4 text-[#717386]" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-[#f3f3f6] truncate">{track.title}</div>
+                      <div className="text-[11px] text-[#8c8ea1] truncate">{track.artist}</div>
+                    </div>
+                    <button
+                      onClick={() => handlePlayNow(track)}
+                      className="w-8 h-8 rounded-full btn-primary flex items-center justify-center shrink-0 cursor-pointer"
+                      aria-label={`Play ${track.title}`}
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                    </button>
+                    <button
+                      onClick={() => handleAddToQueue(track)}
+                      className="w-8 h-8 rounded-full surface-control flex items-center justify-center text-[#a2a3b3] shrink-0 cursor-pointer"
+                      aria-label={`Add ${track.title} to queue`}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))
+              ) : searchQuery ? (
+                <div className="py-10 text-center text-xs text-[#8c8ea1]">
+                  No tracks found for “{searchQuery}”
+                </div>
+              ) : (
+                <div className="py-12 text-center text-xs text-[#717386]">
+                  Search songs, artists, or albums
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* MOBILE LIBRARY VIEW */}
+        {mobileTab === 'library' && (
+          <section className="md:hidden flex-1 min-w-0 rounded-xl bg-[#16161f] flex flex-col overflow-hidden p-4 gap-3">
+            <div className="flex items-center justify-between shrink-0">
+              <h2 className="text-lg font-medium text-[#f3f3f6]">Your library</h2>
+              <button
+                onClick={() => setIsPlaylistModalOpen(true)}
+                className="h-8 px-3 rounded-full bg-white/[0.08] text-xs font-medium text-[#f3f3f6] flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto space-y-2">
+              {allPlaylists.length === 0 ? (
+                <div className="py-12 text-center space-y-3">
+                  <p className="text-xs text-[#8c8ea1]">No playlists yet</p>
+                  <button
+                    onClick={() => setIsPlaylistModalOpen(true)}
+                    className="h-9 px-4 rounded-full btn-primary text-xs font-medium cursor-pointer"
+                  >
+                    Create or import playlist
+                  </button>
+                </div>
+              ) : (
+                allPlaylists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    onClick={() => {
+                      handleQueuePlaylist(pl.id);
+                      setMobileTab('queue');
+                    }}
+                    className="w-full p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    <div className="w-12 h-12 rounded-lg overflow-hidden bg-[#232330] shrink-0">
+                      {pl.coverUrl ? (
+                        <img src={pl.coverUrl} alt={pl.title} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center">
+                          <ListMusic className="w-5 h-5 text-[#717386]" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-medium text-[#f3f3f6] truncate">{pl.title}</div>
+                      <div className="text-xs text-[#8c8ea1]">
+                        {pl.id.startsWith('sp_pl_') ? 'Spotify' : `${pl.tracks.length} tracks`}
+                      </div>
+                    </div>
+                    <Play className="w-4 h-4 text-[#a2a3b3] shrink-0" />
+                  </button>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* RIGHT QUEUE PANEL (desktop sidebar, or full panel when Queue tab is active on mobile/tablet) */}
+        {(isRightPanelOpen || mobileTab === 'queue') && (
+          <aside
+            className={`${
+              mobileTab === 'queue' ? 'flex flex-1 lg:flex-none' : 'hidden'
+            } ${isRightPanelOpen ? 'lg:flex' : 'lg:hidden'} lg:w-[320px] shrink-0 rounded-xl bg-[#16161f] flex-col overflow-hidden`}
+          >
             <div className="flex items-center justify-between px-4 py-3.5 shrink-0">
               <div className="flex items-center gap-4">
                 <button
@@ -1211,7 +1382,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
               </div>
               <button
                 onClick={() => setIsRightPanelOpen(false)}
-                className="text-[#8c8ea1] hover:text-white cursor-pointer"
+                className="hidden lg:block text-[#8c8ea1] hover:text-white cursor-pointer"
                 title="Hide queue"
               >
                 <X className="w-4 h-4" />
@@ -1417,7 +1588,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
 
       {/* Centered floating loading pill right above the seekbar */}
       {loadingMessage && (
-        <div className="pointer-events-none fixed left-1/2 -translate-x-1/2 bottom-[98px] z-50 animate-fadeIn">
+        <div className="pointer-events-none fixed left-1/2 -translate-x-1/2 bottom-[164px] md:bottom-[98px] z-50 animate-fadeIn">
           <div className="px-4 py-2 rounded-full bg-[#1d1d28]/95 border border-white/[0.14] shadow-2xl flex items-center gap-2.5 text-xs font-medium text-[#f3f3f6]">
             <Loader2 className="w-3.5 h-3.5 text-[#1ed760] animate-spin" />
             <span>{loadingMessage}</span>
@@ -1539,10 +1710,10 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
         </div>
       )}
 
-      {/* BOTTOM PLAYBACK DOCK (matching reference screenshot) */}
-      <footer className="relative rounded-xl bg-[#111118] px-4 pt-2.5 pb-3 shrink-0 border border-white/[0.06]">
+      {/* BOTTOM PLAYBACK DOCK */}
+      <footer className="relative rounded-xl bg-[#111118] px-3 sm:px-4 pt-2 sm:pt-2.5 pb-2 sm:pb-3 shrink-0 border border-white/[0.06]">
         {/* Full-width Seekbar along top */}
-        <div className="flex items-center gap-2.5 mb-2">
+        <div className="flex items-center gap-2 sm:gap-2.5 mb-1.5 sm:mb-2">
           <span className="text-[11px] font-mono-tabular text-[#8c8ea1] w-9 text-right shrink-0">
             {formatTime(displayedTimeMs)}
           </span>
@@ -1580,12 +1751,12 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
         </div>
 
         {/* Bottom Control Row */}
-        <div className="flex items-center justify-between gap-4">
-          {/* Left: Transport Controls */}
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center justify-between gap-2 sm:gap-4">
+          {/* Left: Transport Controls (compact on mobile) */}
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             <button
               onClick={() => socket.emit('toggle_shuffle')}
-              className={`w-7 h-7 flex items-center justify-center rounded-full cursor-pointer transition-colors ${
+              className={`hidden sm:flex w-7 h-7 items-center justify-center rounded-full cursor-pointer transition-colors ${
                 roomState.shuffleEnabled ? 'text-[#1ed760]' : 'text-[#8c8ea1] hover:text-white'
               }`}
               title="Shuffle"
@@ -1594,7 +1765,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
             </button>
             <button
               onClick={() => socket.emit('previous_track')}
-              className="w-7 h-7 flex items-center justify-center text-[#d6d7e2] hover:text-white cursor-pointer"
+              className="hidden sm:flex w-7 h-7 items-center justify-center text-[#d6d7e2] hover:text-white cursor-pointer"
               title="Previous"
             >
               <SkipBack className="w-4 h-4 fill-current" />
@@ -1620,7 +1791,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
             </button>
             <button
               onClick={() => socket.emit('toggle_repeat')}
-              className={`w-7 h-7 flex items-center justify-center rounded-full cursor-pointer transition-colors ${
+              className={`hidden sm:flex w-7 h-7 items-center justify-center rounded-full cursor-pointer transition-colors ${
                 roomState.repeatMode !== 'off' ? 'text-[#1ed760]' : 'text-[#8c8ea1] hover:text-white'
               }`}
               title={`Repeat: ${roomState.repeatMode}`}
@@ -1684,16 +1855,24 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
             </button>
 
             <button
-              onClick={() => setIsRightPanelOpen((o) => !o)}
-              className={`w-8 h-8 rounded-full hidden lg:flex items-center justify-center transition-colors cursor-pointer ${
-                isRightPanelOpen ? 'text-[#f3f3f6]' : 'text-[#717386] hover:text-white'
+              onClick={() => {
+                if (window.innerWidth < 1024) {
+                  setMobileTab((t) => (t === 'queue' ? 'home' : 'queue'));
+                } else {
+                  setIsRightPanelOpen((o) => !o);
+                }
+              }}
+              className={`w-8 h-8 rounded-full hidden md:flex items-center justify-center transition-colors cursor-pointer ${
+                isRightPanelOpen || mobileTab === 'queue'
+                  ? 'text-[#f3f3f6]'
+                  : 'text-[#717386] hover:text-white'
               }`}
               title="Toggle queue panel"
             >
               <ListMusic className="w-4 h-4" />
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-[#a2a3b3]" />
               <input
                 type="range"
@@ -1717,6 +1896,38 @@ export const Dashboard: React.FC<DashboardProps> = ({ authUser, onSignedOut }) =
           </div>
         </div>
       </footer>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="md:hidden shrink-0 rounded-xl bg-[#16161f] border border-white/[0.06] px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1"
+      >
+        {(
+          [
+            { id: 'home', label: 'Home', Icon: Home },
+            { id: 'search', label: 'Search', Icon: Search },
+            { id: 'library', label: 'Library', Icon: Library },
+            { id: 'queue', label: 'Queue', Icon: ListMusic },
+          ] as const
+        ).map(({ id, label, Icon }) => {
+          const active = mobileTab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setMobileTab(id)}
+              className={`flex flex-col items-center justify-center gap-1 py-1.5 rounded-lg text-[10px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-white/[0.09] text-[#f3f3f6]'
+                  : 'text-[#8c8ea1] hover:text-white'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Save to Playlist quick modal */}
       {addToPlaylistTrack && (
