@@ -3,9 +3,29 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const binary = path.join(process.cwd(), 'lucid-obs-player');
+const partsDir = path.join(process.cwd(), 'parts');
 const ytdlpDir = path.join(process.cwd(), 'bin');
 const ytdlpBin = path.join(ytdlpDir, 'yt-dlp');
 const ytdlpUrl = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp';
+
+function assembleBinaryFromParts() {
+  if (!fs.existsSync(partsDir)) return;
+  const parts = fs
+    .readdirSync(partsDir)
+    .filter((f) => f.startsWith('bin.part-'))
+    .sort();
+  if (parts.length === 0) return;
+
+  console.log(`[start.js] Assembling lucid-obs-player from ${parts.length} chunks...`);
+  const out = fs.openSync(binary, 'w');
+  for (const part of parts) {
+    const buf = fs.readFileSync(path.join(partsDir, part));
+    fs.writeSync(out, buf);
+  }
+  fs.closeSync(out);
+  fs.chmodSync(binary, 0o755);
+  console.log('[start.js] Binary assembled.');
+}
 
 async function ensureYtdlp() {
   if (fs.existsSync(ytdlpBin)) {
@@ -27,6 +47,7 @@ async function ensureYtdlp() {
 }
 
 async function main() {
+  assembleBinaryFromParts();
   if (!fs.existsSync(binary)) {
     console.error(`[start.js] Missing binary: ${binary}`);
     process.exit(1);
@@ -34,7 +55,8 @@ async function main() {
   fs.chmodSync(binary, 0o755);
   await ensureYtdlp();
 
-  const resolvedPort = process.env.PORT || process.env.SERVER_PORT || process.env.APP_PORT || '5000';
+  const resolvedPort =
+    process.env.PORT || process.env.SERVER_PORT || process.env.APP_PORT || '5000';
   const env = {
     ...process.env,
     HOST: process.env.HOST || '0.0.0.0',

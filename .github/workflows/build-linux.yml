@@ -32,14 +32,17 @@ jobs:
       - name: Cache Cargo dependencies
         uses: Swatinem/rust-cache@v2
 
-      - name: Build Rust release binary
-        run: cargo build --release
-
-      - name: Assemble bundle folder
+      - name: Build & strip Rust release binary
         run: |
-          mkdir -p bundle/client
-          cp target/release/lucid-obs-player bundle/lucid-obs-player
-          chmod +x bundle/lucid-obs-player
+          cargo build --release
+          strip target/release/lucid-obs-player
+          ls -lh target/release/lucid-obs-player
+
+      - name: Assemble bundle folder (under 4 MB per file for Botkeep GitHub import)
+        run: |
+          mkdir -p bundle/client bundle/parts
+          split -b 3m target/release/lucid-obs-player bundle/parts/bin.part-
+          ls -lh bundle/parts
           cp -r client/dist bundle/client/dist
           cp start.py bundle/start.py
           cp start.js bundle/start.js

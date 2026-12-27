@@ -4,6 +4,7 @@ import sys
 import urllib.request
 
 BINARY = os.path.join(os.getcwd(), "lucid-obs-player")
+PARTS_DIR = os.path.join(os.getcwd(), "parts")
 YTDLP_DIR = os.path.join(os.getcwd(), "bin")
 YTDLP_BIN = os.path.join(YTDLP_DIR, "yt-dlp")
 YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
@@ -13,6 +14,21 @@ def ensure_executable(path: str) -> None:
     if os.path.exists(path):
         mode = os.stat(path).st_mode
         os.chmod(path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+def assemble_binary_from_parts() -> None:
+    if not os.path.isdir(PARTS_DIR):
+        return
+    parts = sorted(f for f in os.listdir(PARTS_DIR) if f.startswith("bin.part-"))
+    if not parts:
+        return
+    print(f"[start.py] Assembling lucid-obs-player from {len(parts)} chunks...", flush=True)
+    with open(BINARY, "wb") as out:
+        for name in parts:
+            with open(os.path.join(PARTS_DIR, name), "rb") as src:
+                out.write(src.read())
+    ensure_executable(BINARY)
+    print("[start.py] Binary assembled.", flush=True)
 
 
 def ensure_ytdlp() -> None:
@@ -30,6 +46,7 @@ def ensure_ytdlp() -> None:
 
 
 def main() -> None:
+    assemble_binary_from_parts()
     if not os.path.exists(BINARY):
         print(f"[start.py] Error: missing binary {BINARY}", file=sys.stderr, flush=True)
         sys.exit(1)
