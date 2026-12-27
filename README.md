@@ -1,6 +1,13 @@
-# Lucid OBS Music Player
+<p align="center">
+  <img src="./Lucid%20OBS.svg" alt="Lucid OBS Logo" width="96" height="96" />
+</p>
 
-A self-hosted, multi-tenant broadcast music desk and OBS overlay suite built with **Rust (Axum + Tokio + SQLite)** and **React (Vite + Tailwind CSS)**. Search tracks via Spotify or YouTube Music, control playback from any desktop or phone, and push crisp, real-time synced audio + animated 4K-ready widgets directly into OBS Browser Sources.
+<h1 align="center">Lucid OBS Music Player</h1>
+
+<p align="center">
+  A self-hosted, multi-tenant broadcast music desk and OBS overlay suite built with <strong>Rust (Axum + Tokio + SQLite)</strong> and <strong>React (Vite + Tailwind CSS)</strong>.<br />
+  Search tracks via Spotify or YouTube Music, control playback from any desktop or phone, and push crisp, real-time synced audio + animated 4K-ready widgets directly into OBS Browser Sources.
+</p>
 
 ---
 
