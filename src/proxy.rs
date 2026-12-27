@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use std::path::{Path as StdPath, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::Command;
@@ -205,6 +206,8 @@ fn find_cookies_file() -> Option<String> {
     None
 }
 
+static PREFERRED_ATTEMPT_IDX: AtomicUsize = AtomicUsize::new(0);
+
 async fn run_ytdlp_download(
     ytdlp: &str,
     watch_url: &str,
@@ -221,6 +224,11 @@ async fn run_ytdlp_download(
         temp_path.to_str().unwrap_or("data/cache/tmp.m4a"),
         "--no-part",
         "--no-playlist",
+        "--no-check-formats",
+        "--concurrent-fragments",
+        "4",
+        "--socket-timeout",
+        "8",
     ]);
     if use_node_runtime {
         cmd.args(["--js-runtimes", "node"]);
@@ -299,20 +307,29 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
             (Some("android,ios"), false),
         ]
     };
+    // Try the last known-good attempt first so we never waste seconds retrying dead clients.
+    let preferred = PREFERRED_ATTEMPT_IDX.load(Ordering::Relaxed);
+    let mut order: Vec<usize> = (0..attempts.len()).collect();
+    if preferred < order.len() && preferred != 0 {
+        order.swap(0, preferred);
+    }
+
     let mut result = None;
     let mut last_err = String::new();
-    for (client, use_node) in attempts {
+    for idx in order {
+        let (client, use_node) = attempts[idx];
         match run_ytdlp_download(
             &ytdlp,
             &watch_url,
             &temp_path,
             cookies.as_deref(),
-            *client,
-            *use_node,
+            client,
+            use_node,
         )
         .await
         {
             Ok(()) => {
+                PREFERRED_ATTEMPT_IDX.store(idx, Ordering::Relaxed);
                 let _ = tokio::fs::rename(&temp_path, &final_path).await;
                 prune_cache_dir().await;
                 result = Some(final_path.clone());

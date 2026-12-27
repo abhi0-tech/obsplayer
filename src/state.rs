@@ -6,7 +6,6 @@ use crate::models::{
     PublicRoomState, ThemeConfig, Track, WsEvent,
 };
 use crate::spotify::SpotifyPkceClient;
-use crate::storage;
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,12 +32,13 @@ pub struct RoomInner {
 }
 
 impl RoomInner {
-    fn default_tokens() -> HashMap<String, ObsTokenRecord> {
+    fn default_tokens_for_user(_user_id: &str) -> HashMap<String, ObsTokenRecord> {
         let mut map = HashMap::new();
+        let token = format!("obs_{}", &Uuid::new_v4().simple().to_string()[..10]);
         map.insert(
-            "obs_main".to_string(),
+            token.clone(),
             ObsTokenRecord {
-                token: "obs_main".to_string(),
+                token,
                 hud_visible: true,
                 theme: "liquid-glass".to_string(),
                 label: "Main Stream Overlay".to_string(),
@@ -122,10 +122,62 @@ impl RoomInner {
 }
 
 #[derive(Clone)]
-pub struct AppState {
-    pub inner: Arc<RwLock<RoomInner>>,
+pub struct HubState {
     pub db: Database,
     pub auth: Arc<AuthService>,
+    pub innertube: Arc<InnerTubeEngine>,
+    pub rooms: Arc<RwLock<HashMap<String, AppState>>>,
+    pub spotify_state_users: Arc<RwLock<HashMap<String, String>>>,
+    pub port: u16,
+}
+
+impl HubState {
+    pub fn new(port: u16) -> Self {
+        let db = Database::open().expect("Failed to open SQLite database");
+        let auth = Arc::new(AuthService::new(db.clone(), port));
+        Self {
+            db,
+            auth,
+            innertube: Arc::new(InnerTubeEngine::new()),
+            rooms: Arc::new(RwLock::new(HashMap::new())),
+            spotify_state_users: Arc::new(RwLock::new(HashMap::new())),
+            port,
+        }
+    }
+
+    pub async fn room_for(&self, user_id: &str) -> AppState {
+        if let Some(existing) = self.rooms.read().await.get(user_id).cloned() {
+            return existing;
+        }
+        let mut map = self.rooms.write().await;
+        if let Some(existing) = map.get(user_id).cloned() {
+            return existing;
+        }
+        let room = AppState::new_for_user(
+            user_id.to_string(),
+            self.db.clone(),
+            self.innertube.clone(),
+            self.port,
+        );
+        map.insert(user_id.to_string(), room.clone());
+        room
+    }
+
+    pub async fn room_for_obs_token(&self, token: &str) -> Option<AppState> {
+        let user_id = self.db.find_user_by_obs_token(token)?;
+        Some(self.room_for(&user_id).await)
+    }
+
+    pub async fn all_rooms(&self) -> Vec<AppState> {
+        self.rooms.read().await.values().cloned().collect()
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub user_id: String,
+    pub inner: Arc<RwLock<RoomInner>>,
+    pub db: Database,
     pub innertube: Arc<InnerTubeEngine>,
     pub spotify: Arc<SpotifyPkceClient>,
     pub broadcast_tx: broadcast::Sender<WsEvent>,
@@ -134,17 +186,24 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub async fn new(port: u16) -> Self {
-        let db = Database::open().expect("Failed to open SQLite database");
-        let auth = Arc::new(AuthService::new(db.clone(), port));
-        let persisted = storage::load_state().await;
-        let playlists = storage::load_playlists().await;
+    pub fn new_for_user(
+        user_id: String,
+        db: Database,
+        innertube: Arc<InnerTubeEngine>,
+        port: u16,
+    ) -> Self {
+        let persisted = db.get_room_state(&user_id);
+        let playlists = db.get_playlists(&user_id);
+        let saved_tokens = db.get_obs_tokens(&user_id);
+
+        let mut tokens: HashMap<String, ObsTokenRecord> =
+            saved_tokens.into_iter().map(|t| (t.token.clone(), t)).collect();
+        if tokens.is_empty() {
+            tokens = RoomInner::default_tokens_for_user(&user_id);
+            let _ = db.replace_user_obs_tokens(&user_id, &tokens);
+        }
 
         let inner = if let Some(p) = persisted {
-            let mut tokens = p.obs_tokens;
-            if tokens.is_empty() {
-                tokens = RoomInner::default_tokens();
-            }
             RoomInner {
                 current_track: p.current_track,
                 is_playing: false, // Start paused cleanly on restart
@@ -178,20 +237,20 @@ impl AppState {
                 shuffle_enabled: false,
                 repeat_mode: "off".to_string(),
                 theme_config: ThemeConfig::default(),
-                obs_tokens: RoomInner::default_tokens(),
+                obs_tokens: tokens,
                 active_obs_clients: HashMap::new(),
                 playlists,
             }
         };
 
         let (broadcast_tx, _) = broadcast::channel(128);
-        let spotify = Arc::new(SpotifyPkceClient::new(port).await);
+        let spotify = Arc::new(SpotifyPkceClient::new_for_user(user_id.clone(), db.clone(), port));
 
         Self {
+            user_id,
             inner: Arc::new(RwLock::new(inner)),
             db,
-            auth,
-            innertube: Arc::new(InnerTubeEngine::new()),
+            innertube,
             spotify,
             broadcast_tx,
             client_txs: Arc::new(RwLock::new(HashMap::new())),
@@ -206,14 +265,15 @@ impl AppState {
 
     pub async fn persist_now(&self) {
         let snapshot = self.inner.read().await.to_persisted();
-        storage::save_state(&snapshot).await;
+        let _ = self.db.save_room_state(&self.user_id, &snapshot);
+        let _ = self.db.replace_user_obs_tokens(&self.user_id, &snapshot.obs_tokens);
         self.dirty_flag
             .store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub async fn persist_playlists(&self) {
         let playlists = self.inner.read().await.playlists.clone();
-        storage::save_playlists(&playlists).await;
+        let _ = self.db.replace_user_playlists(&self.user_id, &playlists);
     }
 
     pub fn emit_all(&self, event: &str, data: impl serde::Serialize) {
@@ -256,25 +316,9 @@ impl AppState {
         let resolution = if crate::proxy::find_ytdlp_bin().is_some() {
             match self.innertube.resolve_video_id(&track).await {
                 Ok(vid) => {
+                    // Kick off cache download immediately; fetch SponsorBlock in background (zero start delay)
                     crate::proxy::spawn_prefetch_cache(vid.clone());
-                    let skip_segments = if sb_enabled || adblock_enabled {
-                        self.innertube
-                            .get_sponsor_segments(&vid)
-                            .await
-                            .into_iter()
-                            .filter(|s| {
-                                let is_ad = s.category == "sponsor" || s.category == "selfpromo";
-                                if is_ad {
-                                    adblock_enabled
-                                } else {
-                                    sb_enabled
-                                }
-                            })
-                            .collect()
-                    } else {
-                        vec![]
-                    };
-                    Ok((format!("/api/stream/live/{}", vid), vid, skip_segments))
+                    Ok((format!("/api/stream/live/{}", vid), vid, vec![]))
                 }
                 Err(e) => Err(e),
             }
@@ -310,11 +354,12 @@ impl AppState {
                 track.cover_url = cover;
                 track.requested_by = Some(requested_by.clone());
                 track.stream_url = Some(proxied_url);
-                track.video_id = Some(video_id);
+                track.video_id = Some(video_id.clone());
                 track.skip_segments = skip_segments;
                 track.play_instance_id = Some(Uuid::new_v4().to_string());
+                let instance_id = track.play_instance_id.clone();
 
-                {
+                let upcoming: Vec<Track> = {
                     let mut inner = self.inner.write().await;
                     if let Some(prev) = inner.current_track.take() {
                         let mut hist = prev;
@@ -326,10 +371,58 @@ impl AppState {
                     inner.is_playing = true;
                     inner.position_ms = 0;
                     inner.last_update_time = now_ms();
-                }
+                    inner.queue.iter().take(2).cloned().collect()
+                };
 
                 self.persist_now().await;
                 self.broadcast_state().await;
+
+                // Non-blocking SponsorBlock/AdBlock lookup (never delays playback start)
+                if sb_enabled || adblock_enabled {
+                    let st = self.clone();
+                    let vid_clone = video_id.clone();
+                    tokio::spawn(async move {
+                        let segs: Vec<_> = st
+                            .innertube
+                            .get_sponsor_segments(&vid_clone)
+                            .await
+                            .into_iter()
+                            .filter(|s| {
+                                let is_ad = s.category == "sponsor" || s.category == "selfpromo";
+                                if is_ad { adblock_enabled } else { sb_enabled }
+                            })
+                            .collect();
+                        if !segs.is_empty() {
+                            let mut updated = false;
+                            {
+                                let mut inner = st.inner.write().await;
+                                if let Some(curr) = inner.current_track.as_mut() {
+                                    if curr.play_instance_id == instance_id {
+                                        curr.skip_segments = segs;
+                                        updated = true;
+                                    }
+                                }
+                            }
+                            if updated {
+                                st.broadcast_state().await;
+                            }
+                        }
+                    });
+                }
+
+                // Background-prefetch the next 2 queued tracks so skips & transitions are near-instant
+                if crate::proxy::find_ytdlp_bin().is_some() && !upcoming.is_empty() {
+                    let innertube = self.innertube.clone();
+                    tokio::spawn(async move {
+                        for next_track in upcoming {
+                            if let Some(vid) = next_track.video_id.clone() {
+                                crate::proxy::spawn_prefetch_cache(vid);
+                            } else if let Ok(vid) = innertube.resolve_video_id(&next_track).await {
+                                crate::proxy::spawn_prefetch_cache(vid);
+                            }
+                        }
+                    });
+                }
             }
             Err(err) => {
                 self.emit_all(
@@ -473,7 +566,7 @@ impl AppState {
             inner.shuffle_enabled = false;
             inner.repeat_mode = "off".to_string();
             inner.theme_config = ThemeConfig::default();
-            inner.obs_tokens = RoomInner::default_tokens();
+            inner.obs_tokens = RoomInner::default_tokens_for_user(&self.user_id);
             inner.active_obs_clients.clear();
             inner.playlists.clear();
         }

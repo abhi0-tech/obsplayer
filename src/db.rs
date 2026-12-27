@@ -1,4 +1,4 @@
-use crate::models::{now_ms, ObsTokenRecord, Playlist, SpotifyAuthState, ThemeConfig};
+use crate::models::{now_ms, ObsTokenRecord, PersistedState, Playlist, SpotifyAuthState, ThemeConfig};
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -125,6 +125,12 @@ impl Database {
                 hud_visible INTEGER NOT NULL DEFAULT 1,
                 theme TEXT NOT NULL DEFAULT 'liquid-glass',
                 created_at INTEGER NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS user_rooms (
+                user_id TEXT PRIMARY KEY,
+                state_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             );
             ",
@@ -474,11 +480,109 @@ impl Database {
         .unwrap_or(false)
     }
 
+    pub fn get_room_state(&self, user_id: &str) -> Option<PersistedState> {
+        let conn = self.conn.lock().unwrap();
+        let json_str: String = conn
+            .query_row(
+                "SELECT state_json FROM user_rooms WHERE user_id = ?1",
+                params![user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()?;
+        serde_json::from_str(&json_str).ok()
+    }
+
+    pub fn save_room_state(&self, user_id: &str, state: &PersistedState) -> Result<(), String> {
+        let state_json = serde_json::to_string(state).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO user_rooms (user_id, state_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+               state_json = excluded.state_json,
+               updated_at = excluded.updated_at",
+            params![user_id, state_json, now_ms() as i64],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn replace_user_playlists(&self, user_id: &str, playlists: &[Playlist]) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM user_playlists WHERE user_id = ?1", params![user_id])
+            .map_err(|e| e.to_string())?;
+        for pl in playlists {
+            let tracks_json = serde_json::to_string(&pl.tracks).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO user_playlists (id, user_id, title, description, cover_url, source, original_url, tracks_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    pl.id,
+                    user_id,
+                    pl.title,
+                    pl.description,
+                    pl.cover_url,
+                    pl.source,
+                    pl.original_url,
+                    tracks_json,
+                    pl.created_at as i64,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn replace_user_obs_tokens(
+        &self,
+        user_id: &str,
+        tokens: &std::collections::HashMap<String, ObsTokenRecord>,
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM user_obs_tokens WHERE user_id = ?1", params![user_id])
+            .map_err(|e| e.to_string())?;
+        for rec in tokens.values() {
+            tx.execute(
+                "INSERT INTO user_obs_tokens (token, user_id, label, hud_visible, theme, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    rec.token,
+                    user_id,
+                    rec.label,
+                    rec.hud_visible as i64,
+                    rec.theme,
+                    rec.created_at as i64,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn find_user_by_obs_token(&self, token: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT user_id FROM user_obs_tokens WHERE token = ?1",
+            params![token],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
     pub fn wipe_user_data(&self, user_id: &str) {
         let conn = self.conn.lock().unwrap();
         let _ = conn.execute("DELETE FROM user_playlists WHERE user_id = ?1", params![user_id]);
         let _ = conn.execute("DELETE FROM user_obs_tokens WHERE user_id = ?1", params![user_id]);
         let _ = conn.execute("DELETE FROM spotify_auth WHERE user_id = ?1", params![user_id]);
         let _ = conn.execute("DELETE FROM user_settings WHERE user_id = ?1", params![user_id]);
+        let _ = conn.execute("DELETE FROM user_rooms WHERE user_id = ?1", params![user_id]);
     }
 }

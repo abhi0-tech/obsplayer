@@ -6,9 +6,8 @@ mod proxy;
 mod routes;
 mod spotify;
 mod state;
-mod storage;
 
-use crate::state::AppState;
+use crate::state::HubState;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use tracing::info;
@@ -31,17 +30,19 @@ async fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(5000);
 
-    let state = AppState::new(port).await;
+    let state = HubState::new(port);
 
-    // Periodic async state saver every 3s so Alt+F4 / sudden restarts never lose playback position
+    // Periodic async state saver every 3s for all active per-user rooms
     let saver_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
         loop {
             interval.tick().await;
-            let playing = saver_state.inner.read().await.is_playing;
-            if playing || saver_state.dirty_flag.load(Ordering::Relaxed) {
-                saver_state.persist_now().await;
+            for room in saver_state.all_rooms().await {
+                let playing = room.inner.read().await.is_playing;
+                if playing || room.dirty_flag.load(Ordering::Relaxed) {
+                    room.persist_now().await;
+                }
             }
         }
     });

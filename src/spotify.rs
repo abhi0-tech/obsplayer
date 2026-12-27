@@ -1,5 +1,5 @@
+use crate::db::Database;
 use crate::models::{now_ms, Playlist, SpotifyAuthState, SpotifyStatusView, Track};
-use crate::storage;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::RngCore;
 use reqwest::Client;
@@ -18,6 +18,8 @@ struct PendingPkce {
 }
 
 pub struct SpotifyPkceClient {
+    user_id: String,
+    db: Database,
     client: Client,
     auth: Arc<RwLock<SpotifyAuthState>>,
     pending_states: Arc<RwLock<HashMap<String, PendingPkce>>>,
@@ -27,12 +29,14 @@ pub struct SpotifyPkceClient {
 }
 
 impl SpotifyPkceClient {
-    pub async fn new(port: u16) -> Self {
-        let auth = storage::load_spotify_auth().await;
+    pub fn new_for_user(user_id: String, db: Database, port: u16) -> Self {
+        let auth = db.get_spotify_auth(&user_id);
         let redirect_uri = std::env::var("SPOTIFY_REDIRECT_URI")
             .unwrap_or_else(|_| format!("http://127.0.0.1:{}/api/spotify/callback", port));
 
         Self {
+            user_id,
+            db,
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
@@ -43,6 +47,10 @@ impl SpotifyPkceClient {
             playlist_tracks_cache: Arc::new(RwLock::new(HashMap::new())),
             redirect_uri,
         }
+    }
+
+    fn save_auth(&self, auth: &SpotifyAuthState) {
+        let _ = self.db.save_spotify_auth(&self.user_id, auth);
     }
 
     pub async fn status(&self) -> SpotifyStatusView {
@@ -74,7 +82,7 @@ impl SpotifyPkceClient {
         {
             let mut auth = self.auth.write().await;
             auth.client_id = client_id.trim().to_string();
-            storage::save_spotify_auth(&auth).await;
+            self.save_auth(&auth);
         }
         self.status().await
     }
@@ -85,7 +93,7 @@ impl SpotifyPkceClient {
             let mut auth = self.auth.write().await;
             if let Some(cid) = override_client_id.filter(|s| !s.trim().is_empty()) {
                 auth.client_id = cid.trim().to_string();
-                storage::save_spotify_auth(&auth).await;
+                self.save_auth(&auth);
             }
             auth.client_id.clone()
         };
@@ -205,7 +213,7 @@ impl SpotifyPkceClient {
             auth.expires_at = now_ms() + expires_in * 1000;
             auth.user_display_name = display_name;
             auth.user_id = user_id;
-            storage::save_spotify_auth(&auth).await;
+            self.save_auth(&auth);
             info!(
                 "Spotify PKCE account connected: {:?}",
                 auth.user_display_name.as_deref().unwrap_or("Unknown")
@@ -223,7 +231,7 @@ impl SpotifyPkceClient {
             auth.expires_at = 0;
             auth.user_display_name = None;
             auth.user_id = None;
-            storage::save_spotify_auth(&auth).await;
+            self.save_auth(&auth);
         }
         info!("Spotify account disconnected");
     }
@@ -235,7 +243,7 @@ impl SpotifyPkceClient {
         }
         self.forbidden_playlist_ids.write().await.clear();
         self.playlist_tracks_cache.write().await.clear();
-        storage::save_spotify_auth(&SpotifyAuthState::default()).await;
+        self.save_auth(&SpotifyAuthState::default());
         info!("Spotify credentials and client ID wiped");
     }
 
@@ -293,7 +301,7 @@ impl SpotifyPkceClient {
                 auth.refresh_token = new_refresh;
             }
             auth.expires_at = now_ms() + expires_in * 1000;
-            storage::save_spotify_auth(&auth).await;
+            self.save_auth(&auth);
         }
 
         Some(new_access)

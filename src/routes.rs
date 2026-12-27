@@ -1,6 +1,6 @@
 use crate::models::{now_ms, ActiveObsClient, ObsTokenRecord, Playlist, ThemeConfig, Track, WsEvent};
 use crate::proxy::{stream_audio_proxy, stream_live_ytdlp};
-use crate::state::AppState;
+use crate::state::{AppState, HubState};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -20,7 +20,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-pub fn build_router(state: AppState) -> Router {
+pub fn build_router(state: HubState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
@@ -92,20 +92,29 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn api_ping(State(state): State<AppState>) -> Json<Value> {
-    let curr = state
-        .inner
-        .read()
-        .await
-        .current_track
-        .as_ref()
-        .map(|t| t.title.clone())
-        .unwrap_or_else(|| "None".to_string());
+async fn require_room(
+    hub: &HubState,
+    headers: &axum::http::HeaderMap,
+) -> Result<(crate::db::UserRecord, AppState), Response> {
+    let raw = extract_session_cookie(headers);
+    let Some(user) = hub.auth.user_from_cookie(raw.as_deref()) else {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Authentication required" })),
+        )
+            .into_response());
+    };
+    let room = hub.room_for(&user.id).await;
+    Ok((user, room))
+}
+
+async fn api_ping(State(hub): State<HubState>) -> Json<Value> {
+    let active_rooms = hub.rooms.read().await.len();
     Json(json!({
         "status": "alive",
-        "engine": "rust-innertube-spotify-pkce",
+        "engine": "rust-innertube-spotify-pkce-multitenant",
         "timestamp": now_ms(),
-        "currentTrack": curr
+        "activeRooms": active_rooms
     }))
 }
 
@@ -115,7 +124,15 @@ struct SearchQuery {
     filter: Option<String>,
 }
 
-async fn api_search(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
+async fn api_search(
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let q = query.q.unwrap_or_default();
     let trimmed = q.trim();
     if trimmed.is_empty() {
@@ -127,7 +144,7 @@ async fn api_search(State(state): State<AppState>, Query(query): Query<SearchQue
     }
     let filter = query.filter.unwrap_or_else(|| "all".to_string());
 
-    // 1. Primary: Spotify Web API via user's PKCE OAuth login (max limit 10 for dev-mode apps)
+    // 1. Primary: Spotify Web API via THIS user's PKCE OAuth login (max limit 10 for dev-mode apps)
     if let Some(tracks) = state.spotify.search(trimmed, 10).await {
         if !tracks.is_empty() {
             return Json(json!({ "tracks": tracks, "source": "spotify" })).into_response();
@@ -146,9 +163,14 @@ struct RecQuery {
 }
 
 async fn api_recommendations(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<RecQuery>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let title = query.title.unwrap_or_default();
     if title.trim().is_empty() {
         return (
@@ -162,23 +184,23 @@ async fn api_recommendations(
     Json(json!({ "recommendations": recs })).into_response()
 }
 
-async fn api_state(State(state): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(state.public_state().await).unwrap_or(Value::Null))
+async fn api_state(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    Json(serde_json::to_value(state.public_state().await).unwrap_or(Value::Null)).into_response()
 }
 
 async fn api_reset(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    let raw = extract_session_cookie(&headers);
-    let Some(user) = state.auth.user_from_cookie(raw.as_deref()) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Authentication required" })),
-        )
-            .into_response();
+    let (user, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
-    state.db.wipe_user_data(&user.id);
+    hub.db.wipe_user_data(&user.id);
     state.reset_everything().await;
     Json(json!({
         "success": true,
@@ -188,18 +210,14 @@ async fn api_reset(
 }
 
 async fn api_auth_delete_data(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    let raw = extract_session_cookie(&headers);
-    let Some(user) = state.auth.user_from_cookie(raw.as_deref()) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Authentication required" })),
-        )
-            .into_response();
+    let (user, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
-    state.db.wipe_user_data(&user.id);
+    hub.db.wipe_user_data(&user.id);
     state.reset_everything().await;
     Json(json!({
         "success": true,
@@ -240,11 +258,11 @@ fn clear_session_cookie_header() -> String {
     )
 }
 
-async fn api_auth_providers(State(state): State<AppState>) -> Json<Value> {
+async fn api_auth_providers(State(state): State<HubState>) -> Json<Value> {
     Json(serde_json::to_value(state.auth.providers_status()).unwrap_or(Value::Null))
 }
 
-async fn api_auth_me(State(state): State<AppState>, headers: axum::http::HeaderMap) -> Json<Value> {
+async fn api_auth_me(State(state): State<HubState>, headers: axum::http::HeaderMap) -> Json<Value> {
     let raw = extract_session_cookie(&headers);
     let user = state.auth.user_from_cookie(raw.as_deref());
     Json(json!({
@@ -254,14 +272,14 @@ async fn api_auth_me(State(state): State<AppState>, headers: axum::http::HeaderM
     }))
 }
 
-async fn api_auth_twitch_login(State(state): State<AppState>) -> Response {
+async fn api_auth_twitch_login(State(state): State<HubState>) -> Response {
     match state.auth.build_twitch_login_url().await {
         Ok(url) => Json(json!({ "url": url })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
     }
 }
 
-async fn api_auth_discord_login(State(state): State<AppState>) -> Response {
+async fn api_auth_discord_login(State(state): State<HubState>) -> Response {
     match state.auth.build_discord_login_url().await {
         Ok(url) => Json(json!({ "url": url })).into_response(),
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
@@ -276,7 +294,7 @@ struct OAuthCallbackQuery {
 }
 
 async fn api_auth_twitch_callback(
-    State(state): State<AppState>,
+    State(state): State<HubState>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
     if let Some(err) = query.error {
@@ -311,7 +329,7 @@ async fn api_auth_twitch_callback(
 }
 
 async fn api_auth_discord_callback(
-    State(state): State<AppState>,
+    State(state): State<HubState>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
     if let Some(err) = query.error {
@@ -346,7 +364,7 @@ async fn api_auth_discord_callback(
 }
 
 async fn api_auth_logout(
-    State(state): State<AppState>,
+    State(state): State<HubState>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let raw = extract_session_cookie(&headers);
@@ -363,8 +381,12 @@ async fn api_auth_logout(
 // Spotify PKCE OAuth Endpoints
 // ==========================================
 
-async fn api_spotify_status(State(state): State<AppState>) -> Json<Value> {
-    Json(serde_json::to_value(state.spotify.status().await).unwrap_or(Value::Null))
+async fn api_spotify_status(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    Json(serde_json::to_value(state.spotify.status().await).unwrap_or(Value::Null)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -374,11 +396,16 @@ struct SpotifyConfigBody {
 }
 
 async fn api_spotify_config(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<SpotifyConfigBody>,
-) -> Json<Value> {
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let status = state.spotify.set_client_id(body.client_id).await;
-    Json(serde_json::to_value(status).unwrap_or(Value::Null))
+    Json(serde_json::to_value(status).unwrap_or(Value::Null)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -388,11 +415,24 @@ struct SpotifyLoginQuery {
 }
 
 async fn api_spotify_login(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<SpotifyLoginQuery>,
 ) -> Response {
+    let (user, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     match state.spotify.build_login_url(query.client_id).await {
-        Ok(url) => Json(json!({ "url": url })).into_response(),
+        Ok(url) => {
+            if let Some(st_param) = url.split("state=").nth(1).and_then(|s| s.split('&').next()) {
+                let decoded = urlencoding::decode(st_param)
+                    .map(|c| c.into_owned())
+                    .unwrap_or_else(|_| st_param.to_string());
+                hub.spotify_state_users.write().await.insert(decoded, user.id);
+            }
+            Json(json!({ "url": url })).into_response()
+        }
         Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
     }
 }
@@ -405,7 +445,7 @@ struct SpotifyCallbackQuery {
 }
 
 async fn api_spotify_callback(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
     Query(query): Query<SpotifyCallbackQuery>,
 ) -> Html<String> {
     if let Some(err) = query.error {
@@ -418,6 +458,11 @@ async fn api_spotify_callback(
     let (Some(code), Some(oauth_state)) = (query.code, query.state) else {
         return Html("<html><body style='background:#07080f;color:#fda4af;font-family:sans-serif;padding:40px;text-align:center'><h2>Missing OAuth parameters</h2></body></html>".to_string());
     };
+
+    let Some(user_id) = hub.spotify_state_users.write().await.remove(&oauth_state) else {
+        return Html("<html><body style='background:#07080f;color:#fda4af;font-family:sans-serif;padding:40px;text-align:center'><h2>Invalid or expired Spotify session state</h2></body></html>".to_string());
+    };
+    let state = hub.room_for(&user_id).await;
 
     match state.spotify.handle_callback(&code, &oauth_state).await {
         Ok(status) => {
@@ -436,15 +481,23 @@ async fn api_spotify_callback(
     }
 }
 
-async fn api_spotify_logout(State(state): State<AppState>) -> Json<Value> {
+async fn api_spotify_logout(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     state.spotify.logout().await;
     let status = state.spotify.status().await;
     state.broadcast_state().await;
     state.emit_all("spotify_status_update", &status);
-    Json(json!({ "success": true, "status": status }))
+    Json(json!({ "success": true, "status": status })).into_response()
 }
 
-async fn api_spotify_playlists(State(state): State<AppState>) -> Response {
+async fn api_spotify_playlists(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     match state.spotify.get_user_playlists().await {
         Ok(playlists) => Json(json!({ "playlists": playlists })).into_response(),
         Err(err) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": err }))).into_response(),
@@ -460,10 +513,15 @@ struct ImportSpotifyPlaylistBody {
 }
 
 async fn api_spotify_queue_user_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<QueuePlaylistBody>>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let req_by = body
         .and_then(|b| b.requested_by.clone())
         .unwrap_or_else(|| "Spotify".to_string());
@@ -508,10 +566,15 @@ async fn api_spotify_queue_user_playlist(
 }
 
 async fn api_spotify_import_user_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<ImportSpotifyPlaylistBody>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     match state.spotify.get_playlist_tracks(&id).await {
         Ok(tracks) => {
             let cover = body
@@ -548,9 +611,13 @@ async fn api_spotify_import_user_playlist(
 // Playlist Endpoints
 // ==========================================
 
-async fn api_get_playlists(State(state): State<AppState>) -> Json<Value> {
+async fn api_get_playlists(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let playlists = state.inner.read().await.playlists.clone();
-    Json(json!({ "playlists": playlists }))
+    Json(json!({ "playlists": playlists })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -562,9 +629,14 @@ struct CreatePlaylistBody {
 }
 
 async fn api_create_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreatePlaylistBody>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     if body.title.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -599,9 +671,14 @@ struct ImportPlaylistBody {
 }
 
 async fn api_import_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<ImportPlaylistBody>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let url = body.url.trim();
     let result = if url.contains("spotify.com/playlist") || url.contains("spotify.com/album") {
         state
@@ -636,9 +713,14 @@ async fn api_import_playlist(
 }
 
 async fn api_delete_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let removed = {
         let mut inner = state.inner.write().await;
         let before = inner.playlists.len();
@@ -665,10 +747,15 @@ struct AddTrackBody {
 }
 
 async fn api_add_playlist_track(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AddTrackBody>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let found = {
         let mut inner = state.inner.write().await;
         if let Some(pl) = inner.playlists.iter_mut().find(|p| p.id == id) {
@@ -699,9 +786,14 @@ async fn api_add_playlist_track(
 }
 
 async fn api_remove_playlist_track(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path((id, track_id)): Path<(String, String)>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let found = {
         let mut inner = state.inner.write().await;
         if let Some(pl) = inner.playlists.iter_mut().find(|p| p.id == id) {
@@ -733,10 +825,15 @@ struct QueuePlaylistBody {
 }
 
 async fn api_queue_playlist(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<QueuePlaylistBody>>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let req_by = body
         .and_then(|b| b.requested_by.clone())
         .unwrap_or_else(|| "Playlist".to_string());
@@ -790,34 +887,48 @@ async fn api_queue_playlist(
 // Theme Endpoints
 // ==========================================
 
-async fn api_get_theme(State(state): State<AppState>) -> Json<Value> {
+async fn api_get_theme(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let cfg = state.inner.read().await.theme_config.clone();
-    Json(serde_json::to_value(cfg).unwrap_or(Value::Null))
+    Json(serde_json::to_value(cfg).unwrap_or(Value::Null)).into_response()
 }
 
 async fn api_update_theme(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(new_cfg): Json<ThemeConfig>,
-) -> Json<Value> {
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     {
         let mut inner = state.inner.write().await;
         inner.theme_config = new_cfg.clone();
     }
     state.persist_now().await;
     state.emit_all("theme_config_update", &new_cfg);
-    Json(json!({ "success": true, "themeConfig": new_cfg }))
+    Json(json!({ "success": true, "themeConfig": new_cfg })).into_response()
 }
 
 // ==========================================
 // OBS Tokens & Live Controls
 // ==========================================
 
-async fn api_get_obs_tokens(State(state): State<AppState>) -> Json<Value> {
+async fn api_get_obs_tokens(State(hub): State<HubState>, headers: axum::http::HeaderMap) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let inner = state.inner.read().await;
     Json(json!({
         "tokens": inner.token_views(),
         "activeClients": inner.active_obs_clients.values().cloned().collect::<Vec<_>>()
     }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -829,9 +940,14 @@ struct CreateTokenBody {
 }
 
 async fn api_create_obs_token(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreateTokenBody>,
-) -> Json<Value> {
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let token_str = format!("obs_{}", &Uuid::new_v4().simple().to_string()[..12]);
     let record = {
         let mut inner = state.inner.write().await;
@@ -852,13 +968,18 @@ async fn api_create_obs_token(
     state.persist_now().await;
     let tokens = state.inner.read().await.token_views();
     state.emit_all("obs_tokens_update", tokens);
-    Json(json!({ "token": record }))
+    Json(json!({ "token": record })).into_response()
 }
 
 async fn api_delete_obs_token(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Path(token): Path<String>,
 ) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let removed = {
         let mut inner = state.inner.write().await;
         let existed = inner.obs_tokens.remove(&token).is_some();
@@ -893,9 +1014,14 @@ struct ToggleHudBody {
 }
 
 async fn api_toggle_hud(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<ToggleHudBody>,
-) -> Json<Value> {
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let affected: Vec<String> = {
         let mut inner = state.inner.write().await;
         if let Some(t) = inner.obs_tokens.get_mut(&body.token) {
@@ -933,6 +1059,7 @@ async fn api_toggle_hud(
         "hudVisible": body.hud_visible,
         "affectedInstances": affected.len()
     }))
+    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -942,9 +1069,14 @@ struct SetObsThemeBody {
 }
 
 async fn api_set_obs_theme(
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<SetObsThemeBody>,
-) -> Json<Value> {
+) -> Response {
+    let (_, state) = match require_room(&hub, &headers).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     let affected: Vec<String> = {
         let mut inner = state.inner.write().await;
         if let Some(t) = inner.obs_tokens.get_mut(&body.token) {
@@ -974,6 +1106,7 @@ async fn api_set_obs_theme(
         "theme": body.theme,
         "affectedInstances": affected.len()
     }))
+    .into_response()
 }
 
 // ==========================================
@@ -982,7 +1115,7 @@ async fn api_set_obs_theme(
 
 async fn ws_handler(
     ws: WebSocketUpgrade,
-    State(state): State<AppState>,
+    State(hub): State<HubState>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     let ua = headers
@@ -991,34 +1124,61 @@ async fn ws_handler(
         .unwrap_or("Browser")
         .to_string();
     let raw_cookie = extract_session_cookie(&headers);
-    let has_session = state.auth.user_from_cookie(raw_cookie.as_deref()).is_some();
-    ws.on_upgrade(move |socket| handle_socket(socket, state, ua, has_session))
+    let auth_user = hub.auth.user_from_cookie(raw_cookie.as_deref());
+    ws.on_upgrade(move |socket| handle_socket(socket, hub, ua, auth_user))
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, user_agent: String, has_session: bool) {
+async fn handle_socket(
+    socket: WebSocket,
+    hub: HubState,
+    user_agent: String,
+    auth_user: Option<crate::db::UserRecord>,
+) {
     let client_id = Uuid::new_v4().to_string();
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<WsEvent>();
-    let mut bcast_rx = state.broadcast_tx.subscribe();
+    let has_session = auth_user.is_some();
 
-    state.client_txs.write().await.insert(client_id.clone(), tx.clone());
-    info!("WebSocket client connected: {} (auth={})", client_id, has_session);
-
-    // Send initial snapshots immediately (tokens/playlists/spotify only if authenticated)
-    let init_state = state.public_state().await;
-    let init_theme = state.inner.read().await.theme_config.clone();
-    let _ = tx.send(WsEvent::new("state_update", init_state));
-    let _ = tx.send(WsEvent::new("theme_config_update", init_theme));
-    if has_session {
-        let init_tokens = state.inner.read().await.token_views();
-        let init_playlists = state.inner.read().await.playlists.clone();
-        let sp_status = state.spotify.status().await;
+    // If authenticated, immediately bind to THIS user's isolated room.
+    let mut bound_room: Option<AppState> = if let Some(ref u) = auth_user {
+        let room = hub.room_for(&u.id).await;
+        room.client_txs.write().await.insert(client_id.clone(), tx.clone());
+        let init_state = room.public_state().await;
+        let init_theme = room.inner.read().await.theme_config.clone();
+        let init_tokens = room.inner.read().await.token_views();
+        let init_playlists = room.inner.read().await.playlists.clone();
+        let sp_status = room.spotify.status().await;
+        let _ = tx.send(WsEvent::new("state_update", init_state));
+        let _ = tx.send(WsEvent::new("theme_config_update", init_theme));
         let _ = tx.send(WsEvent::new("obs_tokens_update", init_tokens));
         let _ = tx.send(WsEvent::new("playlists_update", init_playlists));
         let _ = tx.send(WsEvent::new("spotify_status_update", sp_status));
-    }
+        Some(room)
+    } else {
+        None
+    };
 
-    // Writer task: forwards both broadcast and targeted messages
+    let (bcast_fwd_tx, mut bcast_fwd_rx) = mpsc::unbounded_channel::<WsEvent>();
+    let mut bcast_task = bound_room.as_ref().map(|r| {
+        let mut brx = r.broadcast_tx.subscribe();
+        let fwd = bcast_fwd_tx.clone();
+        tokio::spawn(async move {
+            while let Ok(ev) = brx.recv().await {
+                if fwd.send(ev).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+
+    info!(
+        "WebSocket client connected: {} (auth={}, user={:?})",
+        client_id,
+        has_session,
+        auth_user.as_ref().map(|u| u.id.as_str())
+    );
+
+    // Writer task: forwards both targeted and room-scoped broadcast messages
     let write_task = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1029,7 +1189,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_agent: String, h
                         }
                     }
                 }
-                Ok(ev) = bcast_rx.recv() => {
+                Some(ev) = bcast_fwd_rx.recv() => {
                     if let Ok(txt) = serde_json::to_string(&ev) {
                         if ws_sender.send(Message::Text(txt.into())).await.is_err() {
                             break;
@@ -1059,26 +1219,61 @@ async fn handle_socket(socket: WebSocket, state: AppState, user_agent: String, h
             continue;
         }
 
-        handle_ws_event(&state, &client_id, &user_agent, &mut is_obs, ev).await;
+        // Bind unauthenticated OBS overlay socket to the token owner's isolated room
+        if bound_room.is_none() && ev.event == "join_room" {
+            let role = ev.data["role"].as_str().unwrap_or("");
+            if role == "obs_overlay" {
+                let token = ev.data["token"].as_str().unwrap_or("");
+                if let Some(room) = hub.room_for_obs_token(token).await {
+                    room.client_txs.write().await.insert(client_id.clone(), tx.clone());
+                    let mut brx = room.broadcast_tx.subscribe();
+                    let fwd = bcast_fwd_tx.clone();
+                    bcast_task = Some(tokio::spawn(async move {
+                        while let Ok(e) = brx.recv().await {
+                            if fwd.send(e).is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                    let init_state = room.public_state().await;
+                    let init_theme = room.inner.read().await.theme_config.clone();
+                    let _ = tx.send(WsEvent::new("state_update", init_state));
+                    let _ = tx.send(WsEvent::new("theme_config_update", init_theme));
+                    bound_room = Some(room);
+                } else {
+                    warn!("OBS overlay connected with unknown token: {}", token);
+                    continue;
+                }
+            }
+        }
+
+        if let Some(ref room) = bound_room {
+            handle_ws_event(room, &client_id, &user_agent, &mut is_obs, ev).await;
+        }
     }
 
+    if let Some(t) = bcast_task {
+        t.abort();
+    }
     write_task.abort();
-    state.client_txs.write().await.remove(&client_id);
 
-    if is_obs {
-        let removed = state
-            .inner
-            .write()
-            .await
-            .active_obs_clients
-            .remove(&client_id);
-        if removed.is_some() {
-            let inner = state.inner.read().await;
-            let clients: Vec<_> = inner.active_obs_clients.values().cloned().collect();
-            let tokens = inner.token_views();
-            drop(inner);
-            state.emit_all("obs_clients_update", clients);
-            state.emit_all("obs_tokens_update", tokens);
+    if let Some(ref room) = bound_room {
+        room.client_txs.write().await.remove(&client_id);
+        if is_obs {
+            let removed = room
+                .inner
+                .write()
+                .await
+                .active_obs_clients
+                .remove(&client_id);
+            if removed.is_some() {
+                let inner = room.inner.read().await;
+                let clients: Vec<_> = inner.active_obs_clients.values().cloned().collect();
+                let tokens = inner.token_views();
+                drop(inner);
+                room.emit_all("obs_clients_update", clients);
+                room.emit_all("obs_tokens_update", tokens);
+            }
         }
     }
     info!("WebSocket client disconnected: {}", client_id);
