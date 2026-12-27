@@ -215,7 +215,7 @@ async fn run_ytdlp_download(
     let mut cmd = Command::new(ytdlp);
     cmd.args([
         "-f",
-        "ba[ext=m4a]/ba[ext=webm]/ba/b[height<=360]",
+        "ba[ext=m4a]/ba[ext=webm]/ba/bestaudio/b[height<=480]/b/best",
         "-o",
         temp_path.to_str().unwrap_or("data/cache/tmp.m4a"),
         "--no-part",
@@ -281,8 +281,12 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
     let temp_path = StdPath::new(CACHE_DIR).join(format!("{}.tmp.m4a", video_id));
     let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
 
-    // Try default/cookies first; if YouTube flags the datacenter IP, retry with alternate clients
-    let attempts: &[Option<&str>] = &[None, Some("tv,ios,mweb"), Some("android,ios")];
+    // Try default client first. With cookies, avoid android/ios (which drop formats without PO tokens).
+    let attempts: &[Option<&str>] = if cookies.is_some() {
+        &[None, Some("mweb,web_embedded"), Some("tv")]
+    } else {
+        &[None, Some("tv,ios,mweb"), Some("android,ios")]
+    };
     let mut result = None;
     let mut last_err = String::new();
     for client in attempts {
