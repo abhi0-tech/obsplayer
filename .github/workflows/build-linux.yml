@@ -1,0 +1,48 @@
+name: Build Linux Botkeep Bundle
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build React frontend
+        working-directory: client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Rust release binary
+        run: cargo build --release
+
+      - name: Package Botkeep ZIP bundle
+        run: |
+          mkdir -p bundle/client
+          cp target/release/lucid-obs-player bundle/lucid-obs-player
+          chmod +x bundle/lucid-obs-player
+          cp -r client/dist bundle/client/dist
+          cp start.py bundle/start.py
+          cd bundle && zip -r ../botkeep-bundle.zip .
+
+      - name: Upload botkeep-bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: botkeep-bundle
+          path: botkeep-bundle.zip
