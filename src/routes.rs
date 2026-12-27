@@ -127,8 +127,8 @@ async fn api_search(State(state): State<AppState>, Query(query): Query<SearchQue
     }
     let filter = query.filter.unwrap_or_else(|| "all".to_string());
 
-    // 1. Primary: Spotify Web API via user's PKCE OAuth login
-    if let Some(tracks) = state.spotify.search(trimmed, 12).await {
+    // 1. Primary: Spotify Web API via user's PKCE OAuth login (max limit 10 for dev-mode apps)
+    if let Some(tracks) = state.spotify.search(trimmed, 10).await {
         if !tracks.is_empty() {
             return Json(json!({ "tracks": tracks, "source": "spotify" })).into_response();
         }

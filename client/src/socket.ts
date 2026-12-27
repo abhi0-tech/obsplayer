@@ -110,6 +110,23 @@ class NativeSocketClient {
     }
   }
 
+  /** Close the current socket and open a fresh one (e.g. after login/logout cookie changes). */
+  reconnect() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.reconnectDelay = 1000;
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onclose = null;
+      old.onerror = null;
+      old.close();
+    }
+    this.connect();
+  }
+
   emit(event: string, data: unknown = {}) {
     if (event === 'join_room' && data && typeof data === 'object') {
       this.joinPayload = data as Record<string, unknown>;

@@ -301,10 +301,11 @@ impl SpotifyPkceClient {
 
     pub async fn search(&self, query: &str, limit: usize) -> Option<Vec<Track>> {
         let token = self.valid_token().await?;
+        // Spotify Development Mode enforces max limit=10 on /v1/search (higher returns HTTP 400).
         let url = format!(
             "https://api.spotify.com/v1/search?q={}&type=track&limit={}",
             urlencoding::encode(query),
-            limit.clamp(1, 25)
+            limit.clamp(1, 10)
         );
 
         let resp = self
@@ -316,7 +317,9 @@ impl SpotifyPkceClient {
             .ok()?;
 
         if !resp.status().is_success() {
-            warn!("Spotify search returned HTTP {}", resp.status());
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            warn!("Spotify search returned HTTP {} ({})", status, body.chars().take(180).collect::<String>());
             return None;
         }
 

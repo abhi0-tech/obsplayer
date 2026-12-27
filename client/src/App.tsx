@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Dashboard } from './pages/Dashboard';
 import { Overlay } from './pages/Overlay';
 import { LoginLanding } from './pages/LoginLanding';
+import { socket } from './socket';
 
 export interface AuthUser {
   id: string;
@@ -45,6 +46,9 @@ export const App: React.FC = () => {
   }, [isOverlay]);
 
   const handleAuthenticated = useCallback(() => {
+    // Re-open WebSocket so the server sees the newly issued session cookie
+    socket.reconnect();
+
     fetch('/api/auth/me')
       .then((r) => r.json())
       .then((d) => {
@@ -67,6 +71,8 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSignedOut = useCallback(() => {
+    // Drop the authenticated WebSocket session immediately
+    socket.reconnect();
     setAuthUser(null);
     setAuthState('unauthenticated');
     setCurtainPhase('idle');
