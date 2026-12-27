@@ -191,6 +191,59 @@ async fn prune_cache_dir() {
     }
 }
 
+fn find_cookies_file() -> Option<String> {
+    if let Ok(custom) = std::env::var("YTDLP_COOKIES_PATH") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() && StdPath::new(trimmed).exists() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let default = "data/cookies.txt";
+    if StdPath::new(default).exists() {
+        return Some(default.to_string());
+    }
+    None
+}
+
+async fn run_ytdlp_download(
+    ytdlp: &str,
+    watch_url: &str,
+    temp_path: &StdPath,
+    cookies: Option<&str>,
+    player_client: Option<&str>,
+) -> Result<(), String> {
+    let mut cmd = Command::new(ytdlp);
+    cmd.args([
+        "-f",
+        "ba[ext=m4a]/ba[ext=webm]/ba/b[height<=360]",
+        "-o",
+        temp_path.to_str().unwrap_or("data/cache/tmp.m4a"),
+        "--no-part",
+        "--no-playlist",
+        "--no-warnings",
+    ]);
+    if let Some(c) = cookies {
+        cmd.args(["--cookies", c]);
+    }
+    if let Some(pc) = player_client {
+        cmd.args(["--extractor-args", &format!("youtube:player_client={}", pc)]);
+    }
+    cmd.arg(watch_url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("Failed to spawn yt-dlp: {}", e))?;
+
+    if out.status.success() && temp_path.exists() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
 /// Download a track to `data/cache/{video_id}.m4a` once (deduplicated) so seeking & OBS sync are sample-accurate.
 async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
     let existing = cache_file_path(video_id);
@@ -199,6 +252,7 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
     }
 
     let ytdlp = find_ytdlp_bin()?;
+    let cookies = find_cookies_file();
     let _ = tokio::fs::create_dir_all(CACHE_DIR).await;
     let final_path = StdPath::new(CACHE_DIR).join(format!("{}.m4a", video_id));
 
@@ -226,39 +280,33 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
 
     let temp_path = StdPath::new(CACHE_DIR).join(format!("{}.tmp.m4a", video_id));
     let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
-    let output = Command::new(ytdlp)
-        .args([
-            "-f",
-            "ba[ext=m4a]/ba[ext=webm]/ba/b[height<=360]",
-            "-o",
-            temp_path.to_str().unwrap_or("data/cache/tmp.m4a"),
-            "--no-part",
-            "--no-playlist",
-            "--no-warnings",
-            &watch_url,
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .await;
 
+    // Try default/cookies first; if YouTube flags the datacenter IP, retry with alternate clients
+    let attempts: &[Option<&str>] = &[None, Some("tv,ios,mweb"), Some("android,ios")];
     let mut result = None;
-    match output {
-        Ok(out) if out.status.success() && temp_path.exists() => {
-            let _ = tokio::fs::rename(&temp_path, &final_path).await;
-            prune_cache_dir().await;
-            result = Some(final_path);
-        }
-        Ok(out) => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            tracing::warn!("yt-dlp failed for {}: {}", video_id, stderr.trim());
-        }
-        Err(e) => {
-            tracing::warn!("Failed to spawn yt-dlp for {}: {}", video_id, e);
+    let mut last_err = String::new();
+    for client in attempts {
+        match run_ytdlp_download(&ytdlp, &watch_url, &temp_path, cookies.as_deref(), *client).await {
+            Ok(()) => {
+                let _ = tokio::fs::rename(&temp_path, &final_path).await;
+                prune_cache_dir().await;
+                result = Some(final_path.clone());
+                break;
+            }
+            Err(err) => {
+                last_err = err;
+                let _ = tokio::fs::remove_file(&temp_path).await;
+            }
         }
     }
+
     if result.is_none() {
-        let _ = tokio::fs::remove_file(&temp_path).await;
+        tracing::warn!("yt-dlp failed for {}: {}", video_id, last_err);
+        if last_err.contains("Sign in to confirm") && cookies.is_none() {
+            tracing::warn!(
+                "Hint: YouTube blocked this server IP. Upload Netscape cookies to data/cookies.txt (or set YTDLP_COOKIES_PATH)."
+            );
+        }
     }
 
     inflight_cache_set().lock().unwrap().remove(video_id);
