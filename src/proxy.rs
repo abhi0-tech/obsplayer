@@ -211,6 +211,7 @@ async fn run_ytdlp_download(
     temp_path: &StdPath,
     cookies: Option<&str>,
     player_client: Option<&str>,
+    use_node_runtime: bool,
 ) -> Result<(), String> {
     let mut cmd = Command::new(ytdlp);
     cmd.args([
@@ -220,8 +221,10 @@ async fn run_ytdlp_download(
         temp_path.to_str().unwrap_or("data/cache/tmp.m4a"),
         "--no-part",
         "--no-playlist",
-        "--no-warnings",
     ]);
+    if use_node_runtime {
+        cmd.args(["--js-runtimes", "node"]);
+    }
     if let Some(c) = cookies {
         cmd.args(["--cookies", c]);
     }
@@ -281,16 +284,34 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
     let temp_path = StdPath::new(CACHE_DIR).join(format!("{}.tmp.m4a", video_id));
     let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
 
-    // Try default client first. With cookies, avoid android/ios (which drop formats without PO tokens).
-    let attempts: &[Option<&str>] = if cookies.is_some() {
-        &[None, Some("mweb,web_embedded"), Some("tv")]
+    // (player_client, use_node_js_runtime)
+    let attempts: &[(Option<&str>, bool)] = if cookies.is_some() {
+        &[
+            (None, true),
+            (None, false),
+            (Some("mweb,web_embedded"), true),
+            (Some("tv"), false),
+        ]
     } else {
-        &[None, Some("tv,ios,mweb"), Some("android,ios")]
+        &[
+            (None, true),
+            (Some("tv,ios,mweb"), false),
+            (Some("android,ios"), false),
+        ]
     };
     let mut result = None;
     let mut last_err = String::new();
-    for client in attempts {
-        match run_ytdlp_download(&ytdlp, &watch_url, &temp_path, cookies.as_deref(), *client).await {
+    for (client, use_node) in attempts {
+        match run_ytdlp_download(
+            &ytdlp,
+            &watch_url,
+            &temp_path,
+            cookies.as_deref(),
+            *client,
+            *use_node,
+        )
+        .await
+        {
             Ok(()) => {
                 let _ = tokio::fs::rename(&temp_path, &final_path).await;
                 prune_cache_dir().await;
@@ -298,7 +319,17 @@ async fn ensure_cached_file(video_id: &str) -> Option<PathBuf> {
                 break;
             }
             Err(err) => {
-                last_err = err;
+                let label = client.unwrap_or("default");
+                tracing::debug!(
+                    "yt-dlp attempt ({}, node={}) failed for {}: {}",
+                    label,
+                    use_node,
+                    video_id,
+                    err.lines().last().unwrap_or(&err)
+                );
+                if last_err.is_empty() || err.contains("ERROR:") {
+                    last_err = format!("[{}, node={}] {}", label, use_node, err);
+                }
                 let _ = tokio::fs::remove_file(&temp_path).await;
             }
         }
