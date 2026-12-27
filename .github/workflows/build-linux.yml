@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -32,14 +35,26 @@ jobs:
       - name: Build Rust release binary
         run: cargo build --release
 
-      - name: Package Botkeep ZIP bundle
+      - name: Assemble bundle folder
         run: |
           mkdir -p bundle/client
           cp target/release/lucid-obs-player bundle/lucid-obs-player
           chmod +x bundle/lucid-obs-player
           cp -r client/dist bundle/client/dist
           cp start.py bundle/start.py
+          cp start.js bundle/start.js
+          printf '{"name":"lucid-obs-player","version":"2.0.0","main":"start.js","scripts":{"start":"node start.js"}}\n' > bundle/package.json
           cd bundle && zip -r ../botkeep-bundle.zip .
+
+      - name: Publish to botkeep-dist branch
+        run: |
+          cd bundle
+          git init
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Deploy bundle from ${{ github.sha }}"
+          git push --force "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" HEAD:botkeep-dist
 
       - name: Upload botkeep-bundle artifact
         uses: actions/upload-artifact@v4
