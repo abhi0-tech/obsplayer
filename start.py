@@ -38,7 +38,8 @@ def main() -> None:
     ensure_ytdlp()
 
     os.environ.setdefault("HOST", "0.0.0.0")
-    os.environ.setdefault("PORT", "5000")
+    port = os.environ.get("PORT") or os.environ.get("SERVER_PORT") or os.environ.get("APP_PORT") or "5000"
+    os.environ["PORT"] = port
 
     print(
         f"[start.py] Launching lucid-obs-player on {os.environ['HOST']}:{os.environ['PORT']}...",

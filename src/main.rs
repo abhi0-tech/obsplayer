@@ -59,12 +59,18 @@ async fn main() {
     let app = routes::build_router(state);
     let addr = SocketAddr::from((host, port));
 
+    let display_base = std::env::var("PUBLIC_URL")
+        .ok()
+        .map(|s| s.trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("http://{}", addr));
+
     println!("\n============================================================");
     println!("  LUCID OBS MUSIC PLAYER v2.0 (Rust + InnerTube + Spotify)");
-    println!("  Dashboard:      http://127.0.0.1:{}", port);
-    println!("  OBS Overlay:    http://127.0.0.1:{}/overlay?token=obs_main", port);
-    println!("  Spotify PKCE:   http://127.0.0.1:{}/api/spotify/callback", port);
-    println!("  Audio Engine:   Native YouTube Music InnerTube (no login)");
+    println!("  Dashboard:      {}", display_base);
+    println!("  OBS Overlay:    {}/overlay?token=obs_main", display_base);
+    println!("  Spotify PKCE:   {}/api/spotify/callback", display_base);
+    println!("  Audio Engine:   Native YouTube Music InnerTube + yt-dlp");
     println!("============================================================\n");
 
     let listener = tokio::net::TcpListener::bind(addr)

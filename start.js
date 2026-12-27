@@ -34,10 +34,11 @@ async function main() {
   fs.chmodSync(binary, 0o755);
   await ensureYtdlp();
 
+  const resolvedPort = process.env.PORT || process.env.SERVER_PORT || process.env.APP_PORT || '5000';
   const env = {
     ...process.env,
     HOST: process.env.HOST || '0.0.0.0',
-    PORT: process.env.PORT || '5000',
+    PORT: resolvedPort,
   };
 
   console.log(`[start.js] Launching lucid-obs-player on ${env.HOST}:${env.PORT}...`);
